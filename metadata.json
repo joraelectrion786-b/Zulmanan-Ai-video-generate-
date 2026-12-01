@@ -1,0 +1,8 @@
+{
+  "name": "AI Cinema Studio",
+  "description": "Full-stack AI video generation, storyboarding, voice & music synthesis, and timeline video editing studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
