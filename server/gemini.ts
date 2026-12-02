@@ -245,6 +245,7 @@ export interface StorySceneItem {
   sceneDescription: string;
   dialogue: string;
   narration: string;
+  sceneMood?: string;
   imagePrompt: string;
   videoPrompt: string;
   cameraMotion: string;
@@ -285,6 +286,7 @@ export async function generateStoryAndScenes(params: {
       sceneDescription: { type: Type.STRING },
       dialogue: { type: Type.STRING },
       narration: { type: Type.STRING },
+      sceneMood: { type: Type.STRING },
       imagePrompt: { type: Type.STRING },
       videoPrompt: { type: Type.STRING },
       cameraMotion: { type: Type.STRING },
@@ -1448,6 +1450,10 @@ export interface DialogueSceneItem {
   narrationText: string;
   subtitleText: string;
   voiceName: string;
+  facialExpression: string;
+  bodyMovement: string;
+  sceneLocation: string;
+  sceneMood: string;
   imagePrompt: string;
   videoPrompt: string;
   cameraMotion: string;
@@ -1515,7 +1521,7 @@ export async function generateDialogueStoryPackage(params: {
       ? `${resolvedTargetSec / 60} minute(s)`
       : `${(resolvedTargetSec / 60).toFixed(1)} minutes (${resolvedTargetSec}s)`;
   const dialogueWordRange =
-    clipDurationSec <= 5 ? '6-12 words' : clipDurationSec <= 8 ? '10-18 words' : '12-24 words';
+    clipDurationSec <= 5 ? '10-14 words' : clipDurationSec <= 8 ? '16-20 words' : '20-26 words';
 
   const customCharText =
     params.customCharacters && params.customCharacters.length > 0
@@ -1544,6 +1550,10 @@ export async function generateDialogueStoryPackage(params: {
       sceneDescription: { type: Type.STRING },
       characterName: { type: Type.STRING },
       dialogueText: { type: Type.STRING },
+      facialExpression: { type: Type.STRING },
+      bodyMovement: { type: Type.STRING },
+      sceneLocation: { type: Type.STRING },
+      sceneMood: { type: Type.STRING },
       imagePrompt: { type: Type.STRING },
       videoPrompt: { type: Type.STRING },
       cameraMotion: { type: Type.STRING },
@@ -1554,6 +1564,10 @@ export async function generateDialogueStoryPackage(params: {
       'sceneDescription',
       'characterName',
       'dialogueText',
+      'facialExpression',
+      'bodyMovement',
+      'sceneLocation',
+      'sceneMood',
       'imagePrompt',
       'videoPrompt',
       'cameraMotion',
@@ -1577,6 +1591,10 @@ export async function generateDialogueStoryPackage(params: {
     sceneDescription: string;
     characterName: string;
     dialogueText: string;
+    facialExpression?: string;
+    bodyMovement?: string;
+    sceneLocation?: string;
+    sceneMood?: string;
     imagePrompt: string;
     videoPrompt: string;
     cameraMotion: string;
@@ -1597,9 +1615,10 @@ CRITICAL RULES:
 1. Create at least 2 distinct main characters (plus optional Narrator if natural) with rich consistent physical descriptions (face, age, clothing, colors, hair) in "characters".
 2. Suggested TTS voices must come from: Kore (Female), Zephyr (Female), Puck (Male), Charon (Male), Fenrir (Male). Assign DIFFERENT voices to different characters!
 3. Write natural conversational dialogue spanning exactly ${sceneCount} sequential ~${clipDurationSec}-second scenes.
-4. EVERY SINGLE SCENE MUST HAVE A NON-EMPTY SPOKEN "dialogueText" (natural ${dialogueWordRange} that fit comfortably within ${clipDurationSec} seconds of speech in ${params.language}) spoken by "characterName" from your cast list. NEVER leave dialogueText empty!
-5. Write detailed English "imagePrompt" and "videoPrompt" preserving each speaking character's consistent appearance, wardrobe, location continuity, expressive speaking posture/face, and ${params.style} realism.
-6. Set cameraMotion to one of: zoom_in, zoom_out, pan_left, pan_right, tilt_up.`,
+4. EVERY SINGLE SCENE MUST HAVE A NON-EMPTY SPOKEN "dialogueText" (${dialogueWordRange} in ${params.language}) paced so spoken speech naturally fills most of the ${clipDurationSec}-second clip without awkward silence. NEVER leave dialogueText empty!
+5. Provide explicit "facialExpression" (e.g. warm earnest eyes, slight concerned brow), "bodyMovement" (e.g. leans forward cradling warm mug, turns toward window), "sceneLocation" (consistent location setting), and "sceneMood" (one of: Cinematic, Emotional, Sad, Happy, Action, Horror, Documentary, Peaceful, Inspirational, Islamic instrumental, Nature ambience).
+6. Write detailed English "imagePrompt" and "videoPrompt" preserving each speaking character's consistent appearance, wardrobe, facialExpression, bodyMovement, sceneLocation continuity, and ${params.style} realism.
+7. Set cameraMotion to one of: zoom_in, zoom_out, pan_left, pan_right, tilt_up.`,
         config: {
           systemInstruction:
             'You are an award-winning screenplay writer and dialogue film director. Every scene must feature clear speaking characters, natural conversation flow, and consistent character descriptions.',
@@ -1694,7 +1713,7 @@ Story Summary: ${rawStory.slice(0, 1400)}
 Consistent Cast (MUST use these exact names, clothing & visual appearances):\n${castSummary}
 Visual Style: ${params.style}
 ${prevContext}
-CRITICAL: Every single scene MUST continue the plot seamlessly and have non-empty spoken "dialogueText" (${dialogueWordRange} in ${params.language}) spoken by a character from the cast, plus detailed English "imagePrompt" and "videoPrompt" showing that character speaking in the consistent environment.`,
+CRITICAL: Every single scene MUST continue the plot seamlessly and have non-empty spoken "dialogueText" (${dialogueWordRange} in ${params.language} so spoken dialogue fills most of the ${clipDurationSec}s clip naturally), plus "facialExpression", "bodyMovement", "sceneLocation", "sceneMood" (Cinematic, Emotional, Sad, Happy, Action, Horror, Documentary, Peaceful, Inspirational), and detailed English "imagePrompt" and "videoPrompt" showing that character speaking in the consistent environment.`,
           config: {
             responseMimeType: 'application/json',
             responseSchema: {
@@ -1814,11 +1833,23 @@ CRITICAL: Every single scene MUST continue the plot seamlessly and have non-empt
     const endTimestampSec = timelineCursor + sceneDur;
     timelineCursor = endTimestampSec;
 
+    const facialExpression = (src?.facialExpression || 'Attentive expressive gaze').trim();
+    const bodyMovement = (src?.bodyMovement || 'Natural conversational posture with subtle hand gesture').trim();
+    const sceneLocation = (src?.sceneLocation || 'Consistent story environment').trim();
+    const sceneMood = (src?.sceneMood || 'Cinematic').trim();
+
     const baseImgPrompt = (src?.imagePrompt || src?.sceneDescription || params.topic).trim();
-    const continuityImgPrompt =
-      charAppearance && !baseImgPrompt.toLowerCase().includes(charName.toLowerCase())
-        ? `${charName} (${charAppearance}) speaking expressively: ${baseImgPrompt}`
-        : baseImgPrompt;
+    const richPromptParts = [
+      charAppearance ? `${charName} (${charAppearance})` : charName,
+      facialExpression ? `Expression: ${facialExpression}` : '',
+      bodyMovement ? `Action: ${bodyMovement}` : '',
+      sceneLocation ? `Location: ${sceneLocation}` : '',
+      baseImgPrompt,
+    ].filter(Boolean);
+
+    const continuityImgPrompt = !baseImgPrompt.toLowerCase().includes(charName.toLowerCase())
+      ? richPromptParts.join(' · ')
+      : `${baseImgPrompt} (${facialExpression}; ${bodyMovement}; ${sceneLocation})`;
 
     normalizedScenes.push({
       sceneIndex: i + 1,
@@ -1832,6 +1863,10 @@ CRITICAL: Every single scene MUST continue the plot seamlessly and have non-empt
       narrationText: spokenText,
       subtitleText: `${charName}: ${spokenText}`,
       voiceName: assignedVoice,
+      facialExpression,
+      bodyMovement,
+      sceneLocation,
+      sceneMood,
       imagePrompt: continuityImgPrompt,
       videoPrompt: (src?.videoPrompt || continuityImgPrompt).trim(),
       cameraMotion: src?.cameraMotion || ['zoom_in', 'pan_right', 'zoom_out', 'pan_left', 'tilt_up'][i % 5],

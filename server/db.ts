@@ -126,6 +126,31 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS video_series (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    target_duration_mode TEXT NOT NULL DEFAULT 'original',
+    custom_duration_sec INTEGER NOT NULL DEFAULT 0,
+    output_asset_id TEXT DEFAULT '',
+    total_duration_sec REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'draft',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS series_items (
+    id TEXT PRIMARY KEY,
+    series_id TEXT NOT NULL,
+    project_id TEXT DEFAULT '',
+    asset_id TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    duration_sec REAL NOT NULL DEFAULT 0,
+    added_at TEXT NOT NULL,
+    FOREIGN KEY (series_id) REFERENCES video_series(id) ON DELETE CASCADE
+  );
+
   CREATE TABLE IF NOT EXISTS usage_logs (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -152,6 +177,10 @@ ensureColumn('projects', 'characters_json', `TEXT DEFAULT '[]'`);
 ensureColumn('projects', 'voice_profiles_json', `TEXT DEFAULT '[]'`);
 ensureColumn('projects', 'editing_settings_json', `TEXT DEFAULT '{}'`);
 ensureColumn('projects', 'music_mood', `TEXT DEFAULT 'Cinematic'`);
+ensureColumn('projects', 'series_id', `TEXT DEFAULT ''`);
+
+ensureColumn('jobs', 'series_id', `TEXT DEFAULT ''`);
+ensureColumn('settings', 'auto_series_id', `TEXT DEFAULT ''`);
 
 ensureColumn('job_scenes', 'character_name', `TEXT DEFAULT ''`);
 ensureColumn('job_scenes', 'voice_profile_id', `TEXT DEFAULT ''`);
@@ -161,6 +190,10 @@ ensureColumn('job_scenes', 'subtitle_text', `TEXT DEFAULT ''`);
 ensureColumn('job_scenes', 'start_timestamp_sec', `REAL DEFAULT 0`);
 ensureColumn('job_scenes', 'end_timestamp_sec', `REAL DEFAULT 10`);
 ensureColumn('job_scenes', 'lip_sync_status', `TEXT DEFAULT 'not_requested'`);
+ensureColumn('job_scenes', 'facial_expression', `TEXT DEFAULT ''`);
+ensureColumn('job_scenes', 'body_movement', `TEXT DEFAULT ''`);
+ensureColumn('job_scenes', 'scene_location', `TEXT DEFAULT ''`);
+ensureColumn('job_scenes', 'scene_mood', `TEXT DEFAULT 'Cinematic'`);
 
 export function nowIso(): string {
   return new Date().toISOString();

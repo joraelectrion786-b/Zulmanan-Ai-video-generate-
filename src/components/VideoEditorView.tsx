@@ -109,11 +109,14 @@ export function VideoEditorView({
   const seqAudioRef = useRef<HTMLAudioElement | null>(null);
   const seqMusicRef = useRef<HTMLAudioElement | null>(null);
 
-  // Regenerate Scene & Auto-Subtitle State
+  // Regenerate Scene, Dialogue Voice Synthesis & Auto-Subtitle State
   const [regenPrompt, setRegenPrompt] = useState('');
   const [regenStyle, setRegenStyle] = useState('Cinematic');
   const [isRegeneratingClip, setIsRegeneratingClip] = useState(false);
   const [isAutoSubtitling, setIsAutoSubtitling] = useState(false);
+  const [dialogueSynthText, setDialogueSynthText] = useState('');
+  const [dialogueSynthVoice, setDialogueSynthVoice] = useState('Kore');
+  const [isSynthesizingDialogue, setIsSynthesizingDialogue] = useState(false);
 
   const state = history.present;
   const selectedClip = state.clips.find((c) => c.id === selectedClipId) || state.clips[0];
@@ -578,6 +581,36 @@ export function VideoEditorView({
       setRenderError(err instanceof Error ? err.message : 'Auto-subtitle generation failed.');
     } finally {
       setIsAutoSubtitling(false);
+    }
+  }
+
+  async function handleSynthesizeEditorDialogue() {
+    const text = dialogueSynthText.trim();
+    if (!text) {
+      setRenderError('Enter a dialogue or voice-over line to synthesize.');
+      return;
+    }
+    setRenderError('');
+    setIsSynthesizingDialogue(true);
+    try {
+      const res = await apiFetch<{ asset: StudioAsset }>(
+        '/api/editor/synthesize-scene-dialogue',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            text,
+            voiceName: dialogueSynthVoice,
+            title: `Dialogue (${dialogueSynthVoice})`,
+          }),
+        }
+      );
+      commit((s) => ({ ...s, narrationAssetId: res.asset.id }));
+      setDialogueSynthText('');
+      onAssetsChanged();
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : 'Dialogue voice synthesis failed.');
+    } finally {
+      setIsSynthesizingDialogue(false);
     }
   }
 
@@ -1351,6 +1384,42 @@ export function VideoEditorView({
                 }
                 className="w-full accent-indigo-500"
               />
+            </div>
+            <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
+              <div className="text-[11px] text-slate-400">Synthesize Dialogue / Voice Line</div>
+              <textarea
+                rows={2}
+                value={dialogueSynthText}
+                onChange={(e) => setDialogueSynthText(e.target.value)}
+                placeholder="Type dialogue line for Track A1..."
+                className="w-full px-2 py-1.5 rounded bg-[#131620] border border-white/[0.08] text-white placeholder:text-slate-600"
+              />
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={dialogueSynthVoice}
+                  onChange={(e) => setDialogueSynthVoice(e.target.value)}
+                  className="px-2 py-1.5 rounded bg-[#131620] border border-white/[0.08] text-white"
+                >
+                  {['Kore', 'Puck', 'Charon', 'Fenrir', 'Aoede', 'Zephyr'].map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={isSynthesizingDialogue}
+                  onClick={() => void handleSynthesizeEditorDialogue()}
+                  className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-medium disabled:opacity-45"
+                >
+                  {isSynthesizingDialogue ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  <span>{isSynthesizingDialogue ? 'Synthesizing...' : 'Generate Voice'}</span>
+                </button>
+              </div>
             </div>
           </div>
 

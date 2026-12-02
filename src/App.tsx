@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Loader2, RotateCcw } from 'lucide-react';
 import { CreateVideoView } from './components/CreateVideoView';
 import { DialogueVideoView } from './components/DialogueVideoView';
+import { ExportCenterView } from './components/ExportCenterView';
 import { HomeView } from './components/HomeView';
 import { ImageStudioView } from './components/ImageStudioView';
 import { LibraryProjectsView } from './components/LibraryProjectsView';
@@ -52,6 +53,7 @@ const VALID_SECTIONS: SectionId[] = [
   'editor',
   'projects',
   'library',
+  'export-center',
   'models',
   'settings',
 ];
@@ -488,6 +490,17 @@ export default function App() {
               loadedProject={loadedEditorProject}
               onAssetsChanged={() => void refreshAssets()}
               onProjectSaved={() => void refreshProjects()}
+            />
+          )}
+
+          {activeSection === 'export-center' && (
+            <ExportCenterView
+              projects={projects}
+              assets={assets}
+              settings={settings}
+              onAssetsChanged={() => void refreshAssets()}
+              onProjectSaved={() => void refreshProjects()}
+              onOpenProjectInEditor={(p) => void handleOpenProjectInEditor(p)}
             />
           )}
 

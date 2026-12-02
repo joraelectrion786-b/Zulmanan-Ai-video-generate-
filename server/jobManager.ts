@@ -26,6 +26,7 @@ import {
 } from './models.ts';
 import {
   generateProceduralSoundbed,
+  generateSceneMatchedSoundtrack,
   probeMedia,
   processAudioAdjustments,
   renderImageToMotionClip,
@@ -33,6 +34,7 @@ import {
   type SubtitleCue,
   type TimelineClipInput,
 } from './videoProcessor.ts';
+import { addAssetToSeries, combineSeriesVideo } from './seriesService.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -56,6 +58,10 @@ export interface JobSceneInput {
   subtitleText?: string;
   voiceProfileId?: string;
   voiceName?: string;
+  facialExpression?: string;
+  bodyMovement?: string;
+  sceneLocation?: string;
+  sceneMood?: string;
   startTimestampSec?: number;
   endTimestampSec?: number;
   cameraMotion?: string;
@@ -66,6 +72,7 @@ export interface JobSceneInput {
 export interface CreateJobOptions {
   ownerId: string;
   projectId: string;
+  seriesId?: string;
   jobType: string;
   providerId: string;
   tierMode: TierMode;
@@ -79,6 +86,7 @@ export interface CreateJobOptions {
   musicMood?: string;
   musicInstrument?: string;
   musicIntensity?: string;
+  autoSceneMusic?: boolean;
   includeNarration?: boolean;
   includeMusic?: boolean;
   includeSubtitles?: boolean;
@@ -249,18 +257,20 @@ export function createJobRecord(opts: CreateJobOptions): string {
   const estCost = 0;
 
   db.prepare(
-    `INSERT INTO jobs (id, owner_id, project_id, job_type, status, total_scenes, completed_scenes, failed_scenes, current_scene_index, current_step, error_message, provider_id, estimated_cost_usd, config_json, output_asset_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'queued', ?, 0, 0, 0, 'Queued for parallel generation', '', ?, ?, ?, '', ?, ?)`
+    `INSERT INTO jobs (id, owner_id, project_id, series_id, job_type, status, total_scenes, completed_scenes, failed_scenes, current_scene_index, current_step, error_message, provider_id, estimated_cost_usd, config_json, output_asset_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'queued', ?, 0, 0, 0, 'Queued for parallel generation', '', ?, ?, ?, '', ?, ?)`
   ).run(
     jobId,
     opts.ownerId,
     opts.projectId,
+    opts.seriesId || '',
     opts.jobType,
     opts.scenes.length,
     opts.providerId,
     estCost,
     JSON.stringify({
       tierMode: 'free',
+      seriesId: opts.seriesId || '',
       aspectRatio: opts.aspectRatio,
       quality: opts.quality,
       style: opts.style || 'Realistic Cinematic',
@@ -271,6 +281,7 @@ export function createJobRecord(opts: CreateJobOptions): string {
       musicMood: opts.musicMood || 'Cinematic',
       musicInstrument: opts.musicInstrument || 'Orchestral',
       musicIntensity: opts.musicIntensity || 'Balanced',
+      autoSceneMusic: opts.autoSceneMusic !== false,
       includeNarration: Boolean(opts.includeNarration),
       includeMusic: Boolean(opts.includeMusic),
       includeSubtitles: Boolean(opts.includeSubtitles),
@@ -298,10 +309,11 @@ export function createJobRecord(opts: CreateJobOptions): string {
     `INSERT INTO job_scenes (
        id, job_id, scene_index, title, duration_sec, prompt, visual_prompt, narration_text,
        character_name, voice_profile_id, voice_name, dialogue_text, subtitle_text,
+       facial_expression, body_movement, scene_location, scene_mood,
        start_timestamp_sec, end_timestamp_sec, lip_sync_status,
        camera_motion, motion_intensity, status, asset_id, audio_asset_id, source_image_asset_id,
        retry_count, error_message, interaction_id, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '', '', ?, 0, '', '', ?)`
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '', '', ?, 0, '', '', ?)`
   );
 
   let cursor = 0;
@@ -333,6 +345,10 @@ export function createJobRecord(opts: CreateJobOptions): string {
       s.voiceName || opts.voiceName || 'Kore',
       spokenText,
       subtitle,
+      s.facialExpression || '',
+      s.bodyMovement || '',
+      s.sceneLocation || '',
+      s.sceneMood || opts.musicMood || 'Cinematic',
       startSec,
       endSec,
       opts.enableLipSync ? 'pending' : 'not_requested',
@@ -429,9 +445,25 @@ async function processSingleScene(params: {
       }
 
       const baseVisualPrompt = String(params.scene.visual_prompt || params.scene.prompt);
-      const continuityPrompt = charCtx.notes
-        ? `${baseVisualPrompt}. Consistent Characters: ${charCtx.notes}`
+      const actionTraits = [
+        String(params.scene.facial_expression || '').trim()
+          ? `Facial Expression: ${String(params.scene.facial_expression).trim()}`
+          : '',
+        String(params.scene.body_movement || '').trim()
+          ? `Body Movement: ${String(params.scene.body_movement).trim()}`
+          : '',
+        String(params.scene.scene_location || '').trim()
+          ? `Location: ${String(params.scene.scene_location).trim()}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('. ');
+      const promptWithBehavior = actionTraits
+        ? `${baseVisualPrompt}. ${actionTraits}`
         : baseVisualPrompt;
+      const continuityPrompt = charCtx.notes
+        ? `${promptWithBehavior}. Consistent Characters: ${charCtx.notes}`
+        : promptWithBehavior;
 
       // Step A: Synthesize dialogue / narration speech audio first (or concurrently)
       // so Dialogue mode never produces silent scenes and lip-sync can inspect the real speech WAV.
@@ -756,12 +788,18 @@ async function buildAlignedAudioTrack(params: {
       } else {
         const probe = await probeMedia(seg.wavPath);
         const rawDur = probe.durationSec || 0;
-        const speedUp =
-          rawDur > slotDur - 0.15 ? Math.min(1.65, rawDur / Math.max(0.5, slotDur - 0.15)) : 1.0;
+        let tempoFactor = 1.0;
+        if (rawDur > slotDur - 0.15) {
+          // Gently speed up long lines to fit cleanly without clipping
+          tempoFactor = Math.min(1.65, rawDur / Math.max(0.5, slotDur - 0.15));
+        } else if (rawDur > 1.2 && rawDur < slotDur * 0.72) {
+          // Gently slow brisk lines (max 14% slower) so dialogue comfortably spans the scene
+          tempoFactor = Math.max(0.86, rawDur / (slotDur * 0.78));
+        }
 
         const filters = [
           'aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo',
-          ...(speedUp > 1.02 ? [`atempo=${speedUp.toFixed(3)}`] : []),
+          ...(Math.abs(tempoFactor - 1.0) > 0.02 ? [`atempo=${tempoFactor.toFixed(3)}`] : []),
           `apad=whole_dur=${slotDur.toFixed(3)}`,
         ];
 
@@ -949,14 +987,29 @@ export async function finalizeJobRender(
     if (mAsset) musicPath = mAsset.file_path;
   } else if (config.includeMusic) {
     const mOut = path.join(GENERATED_DIR, `bgm_${jobId}.mp3`);
-    await generateProceduralSoundbed({
-      mood: String(config.musicMood || 'Cinematic'),
-      category: String(config.musicMood || 'Cinematic'),
-      instrument: String(config.musicInstrument || 'Orchestral'),
-      intensity: String(config.musicIntensity || 'Balanced'),
-      durationSec: Math.max(10, Math.round(cursorSec) + 2),
-      outputPath: mOut,
-    });
+    const sceneSegments = completedScenes.map((s) => ({
+      mood: String(s.scene_mood || config.musicMood || 'Cinematic'),
+      durationSec: Number(s.duration_sec || 10),
+    }));
+    const useSceneMatched = config.autoSceneMusic !== false && sceneSegments.length > 0;
+    if (useSceneMatched) {
+      await generateSceneMatchedSoundtrack({
+        segments: sceneSegments,
+        defaultMood: String(config.musicMood || 'Cinematic'),
+        instrument: String(config.musicInstrument || 'Orchestral'),
+        intensity: String(config.musicIntensity || 'Balanced'),
+        outputPath: mOut,
+      });
+    } else {
+      await generateProceduralSoundbed({
+        mood: String(config.musicMood || 'Cinematic'),
+        category: String(config.musicMood || 'Cinematic'),
+        instrument: String(config.musicInstrument || 'Orchestral'),
+        intensity: String(config.musicIntensity || 'Balanced'),
+        durationSec: Math.max(10, Math.round(cursorSec) + 2),
+        outputPath: mOut,
+      });
+    }
     musicPath = mOut;
   }
 
@@ -1055,6 +1108,27 @@ export async function finalizeJobRender(
     db.prepare(
       `UPDATE projects SET output_asset_id = ?, timeline_json = ?, status = 'rendered', updated_at = ? WHERE id = ?`
     ).run(exportAssetId, JSON.stringify(timelineObj), nowIso(), projectId);
+
+    // Mode B: Automatic Long Video Series append & combined MP4 rebuild
+    const seriesId = String(job.series_id || config.seriesId || '').trim();
+    if (seriesId) {
+      try {
+        await addAssetToSeries({
+          seriesId,
+          ownerId,
+          assetId: exportAssetId,
+          projectId,
+        });
+        await combineSeriesVideo({
+          seriesId,
+          ownerId,
+          aspectRatio,
+          quality,
+        });
+      } catch (seriesErr) {
+        console.warn('Automatic Mode B series update non-fatal error:', seriesErr);
+      }
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Final MP4 rendering failed.';
     db.prepare(

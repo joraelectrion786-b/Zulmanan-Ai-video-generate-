@@ -27,9 +27,11 @@ import type {
   DialogueStoryPackage,
   LipSyncStatus,
   LoadedProjectData,
+  SeriesWithItems,
   StudioAsset,
   StudioJob,
   StudioJobScene,
+  StudioSettings,
   VideoQuality,
   VoiceProfile,
 } from '../types';
@@ -147,8 +149,13 @@ export function DialogueVideoView({
   const [existingMusicAssetId, setExistingMusicAssetId] = useState<string>('');
   const [narrationVolume, setNarrationVolume] = useState<number>(1.15);
   const [musicVolume, setMusicVolume] = useState<number>(0.34);
+  const [autoSceneMusic, setAutoSceneMusic] = useState<boolean>(true);
   const [includeSubtitles, setIncludeSubtitles] = useState<boolean>(true);
   const [mergeMode, setMergeMode] = useState<'quick' | 'cinematic'>('cinematic');
+
+  // Collection Mode A / Mode B Series Target
+  const [seriesList, setSeriesList] = useState<SeriesWithItems[]>([]);
+  const [selectedSeriesId, setSelectedSeriesId] = useState<string>('');
 
   // Lip-sync honest probe
   const [enableLipSync, setEnableLipSync] = useState<boolean>(false);
@@ -170,6 +177,27 @@ export function DialogueVideoView({
 
   const pollTimerRef = useRef<number | null>(null);
   const didAttemptAutoRestoreRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      apiFetch<{ series: SeriesWithItems[] }>('/api/series'),
+      apiFetch<StudioSettings>('/api/settings'),
+    ])
+      .then(([seriesRes, settingsRes]) => {
+        if (!active) return;
+        setSeriesList(seriesRes.series || []);
+        if (!loadedProject?.project.series_id && settingsRes.auto_series_id) {
+          setSelectedSeriesId(settingsRes.auto_series_id);
+        }
+      })
+      .catch(() => {
+        // optional metadata fetch
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadedProject?.project.series_id]);
 
   function applyLoadedProject(data: LoadedProjectData, noticeText: string) {
     const p = data.project;
@@ -194,6 +222,7 @@ export function DialogueVideoView({
     setQuality(p.resolution || '720p');
     setMusicMood(p.music_mood || 'Cinematic');
     setExistingMusicAssetId(p.music_asset_id || '');
+    setSelectedSeriesId(p.series_id || '');
 
     const parsedStory = safeParseJson<{
       title?: string;
@@ -232,6 +261,9 @@ export function DialogueVideoView({
     if (typeof parsedEdit.includeMusic === 'boolean') {
       setIncludeMusic(parsedEdit.includeMusic);
     }
+    if (typeof parsedEdit.autoSceneMusic === 'boolean') {
+      setAutoSceneMusic(parsedEdit.autoSceneMusic);
+    }
     if (typeof parsedEdit.includeSubtitles === 'boolean') {
       setIncludeSubtitles(parsedEdit.includeSubtitles);
     }
@@ -259,6 +291,10 @@ export function DialogueVideoView({
           imagePrompt: String(s.imagePrompt ?? s.visualPrompt ?? ''),
           videoPrompt: String(s.videoPrompt ?? s.prompt ?? ''),
           cameraMotion: String(s.cameraMotion ?? 'zoom_in'),
+          facialExpression: String(s.facialExpression ?? ''),
+          bodyMovement: String(s.bodyMovement ?? ''),
+          sceneLocation: String(s.sceneLocation ?? ''),
+          sceneMood: String(s.sceneMood ?? ''),
         }))
       );
     }
@@ -466,16 +502,19 @@ export function DialogueVideoView({
         characters: castCharacters,
         musicMood,
         musicAssetId: existingMusicAssetId,
+        seriesId: selectedSeriesId,
         editingSettings: {
           narrationVolume,
           musicVolume,
           musicInstrument,
           musicIntensity,
           includeMusic,
+          autoSceneMusic,
           includeSubtitles,
           enableLipSync,
           mergeMode,
           providerId,
+          seriesId: selectedSeriesId,
         },
         status: activeJob?.status === 'completed' ? 'completed' : 'draft',
       };
@@ -639,6 +678,7 @@ export function DialogueVideoView({
           logline,
           enableLipSync,
           includeMusic,
+          autoSceneMusic,
           musicMood,
           musicInstrument,
           musicIntensity,
@@ -647,6 +687,7 @@ export function DialogueVideoView({
           narrationVolume,
           musicVolume,
           mergeMode,
+          seriesId: selectedSeriesId,
         }),
       });
       setProjectId(res.projectId);
@@ -1117,15 +1158,26 @@ export function DialogueVideoView({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-400">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={includeSubtitles}
-                  onChange={(e) => setIncludeSubtitles(e.target.checked)}
-                  className="accent-indigo-500"
-                />
-                <span>Timed Subtitles</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={autoSceneMusic}
+                    onChange={(e) => setAutoSceneMusic(e.target.checked)}
+                    className="accent-indigo-500"
+                  />
+                  <span>Scene-Matched Music</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={includeSubtitles}
+                    onChange={(e) => setIncludeSubtitles(e.target.checked)}
+                    className="accent-indigo-500"
+                  />
+                  <span>Timed Subtitles</span>
+                </label>
+              </div>
               <select
                 value={mergeMode}
                 onChange={(e) => setMergeMode(e.target.value as 'quick' | 'cinematic')}
@@ -1133,6 +1185,25 @@ export function DialogueVideoView({
               >
                 <option value="cinematic">Cinematic Merge (Crossfade)</option>
                 <option value="quick">Quick Merge</option>
+              </select>
+            </div>
+
+            <div className="pt-1">
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Collection Saving Mode (Mode A Separate vs Mode B Series)
+              </label>
+              <select
+                value={selectedSeriesId}
+                onChange={(e) => setSelectedSeriesId(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-lg bg-[#090A0F] border border-white/[0.1] text-white"
+              >
+                <option value="">Mode A · Save as Separate Standalone Project</option>
+                {seriesList.map((entry) => (
+                  <option key={entry.series.id} value={entry.series.id}>
+                    Mode B · Append to Series: {entry.series.title} ({entry.items.length} clips ·{' '}
+                    {Math.round(entry.series.total_duration_sec)}s)
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -1225,7 +1296,7 @@ export function DialogueVideoView({
               type="button"
               disabled={isLaunching || isPlanning}
               onClick={() => void handleStartDialogueRender()}
-              className="inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold text-white disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs sm:text-sm font-semibold text-white disabled:opacity-50"
             >
               {isLaunching ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -1235,7 +1306,7 @@ export function DialogueVideoView({
               <span>
                 {isLaunching
                   ? 'Starting Render...'
-                  : `GENERATE (${requiredClips} × ${clipDurationSec}s)`}
+                  : `AUTO GENERATE COMPLETE VIDEO (${requiredClips} × ${clipDurationSec}s)`}
               </span>
             </button>
           </div>
@@ -1318,6 +1389,30 @@ export function DialogueVideoView({
                   className="h-full bg-indigo-500 transition-all duration-500"
                   style={{ width: `${pct}%` }}
                 />
+              </div>
+
+              <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5 text-[10px] font-mono-tabular">
+                {[
+                  { label: '1. Story', done: true },
+                  { label: '2. Cast', done: castCharacters.length > 0 || activeJob.completed_scenes > 0 },
+                  { label: '3. Scenes', done: activeJob.total_scenes > 0 },
+                  { label: '4. Voices', done: jobScenes.some((s) => Boolean(s.audio_asset_id)) || activeJob.completed_scenes > 0 },
+                  { label: '5. Clips', done: activeJob.completed_scenes > 0 },
+                  { label: '6. Subtitles', done: activeJob.status === 'completed' },
+                  { label: '7. Music Mix', done: activeJob.status === 'completed' },
+                  { label: '8. Master MP4', done: Boolean(activeJob.output_asset_id) },
+                ].map((stage) => (
+                  <div
+                    key={stage.label}
+                    className={`px-2 py-1 rounded border text-center truncate ${
+                      stage.done
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                        : 'bg-black/25 border-white/[0.06] text-slate-500'
+                    }`}
+                  >
+                    {stage.label}
+                  </div>
+                ))}
               </div>
 
               {activeJob.output_asset_id && (
@@ -1512,6 +1607,18 @@ export function DialogueVideoView({
                               <strong className="text-slate-300">Subtitle:</strong>{' '}
                               {js.subtitle_text || js.dialogue_text}
                             </div>
+                            {(js.facial_expression || js.body_movement || js.scene_location || js.scene_mood) && (
+                              <div className="text-[11px] text-slate-400">
+                                {[
+                                  js.facial_expression ? `Expression: ${js.facial_expression}` : '',
+                                  js.body_movement ? `Body: ${js.body_movement}` : '',
+                                  js.scene_location ? `Location: ${js.scene_location}` : '',
+                                  js.scene_mood ? `Mood: ${js.scene_mood}` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
                             <div className="text-[11px] text-slate-500">
                               <strong className="text-slate-400">Video Prompt:</strong> {js.prompt}
                             </div>
@@ -1562,6 +1669,7 @@ export function DialogueVideoView({
                           </div>
                           <span className="text-indigo-300 font-medium">
                             {s.characterName} · Voice: {s.voiceName}
+                            {s.sceneMood ? ` · Mood: ${s.sceneMood}` : ''}
                           </span>
                         </div>
 
@@ -1609,6 +1717,52 @@ export function DialogueVideoView({
                             />
                           </div>
                         </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={s.facialExpression || ''}
+                            placeholder="Facial expression"
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPlannedScenes((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, facialExpression: val } : x
+                                )
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded bg-[#090A0F] border border-white/[0.08] text-[11px] text-slate-200 placeholder:text-slate-600"
+                          />
+                          <input
+                            type="text"
+                            value={s.bodyMovement || ''}
+                            placeholder="Body movement / gesture"
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPlannedScenes((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, bodyMovement: val } : x
+                                )
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded bg-[#090A0F] border border-white/[0.08] text-[11px] text-slate-200 placeholder:text-slate-600"
+                          />
+                          <input
+                            type="text"
+                            value={s.sceneLocation || ''}
+                            placeholder="Scene location"
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPlannedScenes((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, sceneLocation: val } : x
+                                )
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded bg-[#090A0F] border border-white/[0.08] text-[11px] text-slate-200 placeholder:text-slate-600"
+                          />
+                        </div>
+
                         <div className="text-[11px] text-slate-400">
                           <strong>Scene Description:</strong> {s.sceneDescription} ·{' '}
                           <strong>Subtitle:</strong> {s.subtitleText}

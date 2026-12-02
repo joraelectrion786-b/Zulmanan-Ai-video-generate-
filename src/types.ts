@@ -12,6 +12,7 @@ export type SectionId =
   | 'editor'
   | 'projects'
   | 'library'
+  | 'export-center'
   | 'models'
   | 'settings';
 
@@ -65,6 +66,7 @@ export interface StudioProject {
   timeline_json: string;
   editing_settings_json?: string;
   music_mood?: string;
+  series_id?: string;
   narration_asset_id: string;
   music_asset_id: string;
   output_asset_id: string;
@@ -117,6 +119,10 @@ export interface StudioJobScene {
   start_timestamp_sec?: number;
   end_timestamp_sec?: number;
   lip_sync_status?: string;
+  facial_expression?: string;
+  body_movement?: string;
+  scene_location?: string;
+  scene_mood?: string;
   camera_motion: string;
   motion_intensity: string;
   status: 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled';
@@ -167,6 +173,10 @@ export interface DialogueSceneItem {
   imagePrompt: string;
   videoPrompt: string;
   cameraMotion: string;
+  facialExpression?: string;
+  bodyMovement?: string;
+  sceneLocation?: string;
+  sceneMood?: string;
 }
 
 export interface DialogueStoryPackage {
@@ -252,7 +262,49 @@ export interface StudioSettings {
   default_aspect_ratio: AspectRatio;
   default_narration_language: string;
   tier_mode: TierMode;
+  auto_series_id?: string;
   updated_at: string;
+}
+
+export type SeriesDurationMode = 'original' | '1m' | '2m' | '5m' | '10m' | 'custom';
+
+export interface SeriesItemDetail {
+  id: string;
+  series_id: string;
+  project_id: string;
+  asset_id: string;
+  position: number;
+  duration_sec: number;
+  added_at: string;
+  asset_title: string;
+  project_title: string;
+  mime_type: string;
+  size_bytes: number;
+  width: number;
+  height: number;
+}
+
+export interface VideoSeries {
+  id: string;
+  owner_id: string;
+  title: string;
+  description: string;
+  target_duration_mode: SeriesDurationMode;
+  custom_duration_sec: number;
+  output_asset_id: string;
+  output_duration_sec?: number;
+  output_size_bytes?: number;
+  output_width?: number;
+  output_height?: number;
+  total_duration_sec: number;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SeriesWithItems {
+  series: VideoSeries;
+  items: SeriesItemDetail[];
 }
 
 export interface TimelineClip {

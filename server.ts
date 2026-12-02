@@ -83,6 +83,14 @@ import {
   type SubtitleCue,
   type TimelineClipInput,
 } from './server/videoProcessor.ts';
+import {
+  InsufficientFootageError,
+  addAssetToSeries,
+  combineSeriesVideo,
+  getSeriesItems,
+  listSeriesForOwner,
+  type SeriesDurationMode,
+} from './server/seriesService.ts';
 
 dotenv.config();
 
@@ -232,11 +240,12 @@ app.get('/api/settings', (req: AuthedRequest, res: Response) => {
       default_aspect_ratio: '16:9',
       default_narration_language: 'en',
       tier_mode: 'free',
+      auto_series_id: '',
       updated_at: nowIso(),
     };
     db.prepare(
-      `INSERT INTO settings (owner_id, ui_language, theme, default_quality, default_aspect_ratio, default_narration_language, tier_mode, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO settings (owner_id, ui_language, theme, default_quality, default_aspect_ratio, default_narration_language, tier_mode, auto_series_id, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       defaults.owner_id,
       defaults.ui_language,
@@ -245,6 +254,7 @@ app.get('/api/settings', (req: AuthedRequest, res: Response) => {
       defaults.default_aspect_ratio,
       defaults.default_narration_language,
       defaults.tier_mode,
+      defaults.auto_series_id,
       defaults.updated_at
     );
     res.json(defaults);
@@ -265,10 +275,18 @@ app.put('/api/settings', (req: AuthedRequest, res: Response) => {
     : '16:9';
   const narrLang = String(body.default_narration_language || 'en').slice(0, 10);
   const tierMode = 'free';
+  let autoSeriesId =
+    typeof body.auto_series_id === 'string' ? body.auto_series_id.trim().slice(0, 80) : '';
+  if (autoSeriesId) {
+    const validSeries = db
+      .prepare(`SELECT id FROM video_series WHERE id = ? AND owner_id = ?`)
+      .get(autoSeriesId, req.ownerId!);
+    if (!validSeries) autoSeriesId = '';
+  }
 
   db.prepare(
-    `INSERT INTO settings (owner_id, ui_language, theme, default_quality, default_aspect_ratio, default_narration_language, tier_mode, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO settings (owner_id, ui_language, theme, default_quality, default_aspect_ratio, default_narration_language, tier_mode, auto_series_id, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(owner_id) DO UPDATE SET
        ui_language = excluded.ui_language,
        theme = excluded.theme,
@@ -276,8 +294,9 @@ app.put('/api/settings', (req: AuthedRequest, res: Response) => {
        default_aspect_ratio = excluded.default_aspect_ratio,
        default_narration_language = excluded.default_narration_language,
        tier_mode = excluded.tier_mode,
+       auto_series_id = excluded.auto_series_id,
        updated_at = excluded.updated_at`
-  ).run(req.ownerId!, uiLang, theme, quality, ratio, narrLang, tierMode, nowIso());
+  ).run(req.ownerId!, uiLang, theme, quality, ratio, narrLang, tierMode, autoSeriesId, nowIso());
 
   const updated = db
     .prepare(`SELECT * FROM settings WHERE owner_id = ?`)
@@ -1710,7 +1729,130 @@ app.post('/api/voice-profiles/:id/speak', aiLimiter, async (req: AuthedRequest, 
   }
 });
 
-// 7. Projects CRUD + Permanent Reopen / Save / Duplicate
+// 6c. Mode B: Automatic Long Video Series Collection
+app.get('/api/series', (req: AuthedRequest, res: Response) => {
+  res.json({ series: listSeriesForOwner(req.ownerId!) });
+});
+
+app.post('/api/series', (req: AuthedRequest, res: Response) => {
+  const body = req.body as {
+    title?: string;
+    description?: string;
+    targetDurationMode?: SeriesDurationMode;
+    customDurationSec?: number;
+  };
+  const title = String(body.title || 'My Video Series').trim().slice(0, 120);
+  if (!title) {
+    res.status(400).json({ error: 'Series title is required.' });
+    return;
+  }
+  const id = `series_${crypto.randomUUID()}`;
+  const ts = nowIso();
+  const mode = body.targetDurationMode || 'original';
+  const customSec = Math.max(0, Math.min(3600, Math.round(Number(body.customDurationSec || 0))));
+
+  db.prepare(
+    `INSERT INTO video_series (id, owner_id, title, description, target_duration_mode, custom_duration_sec, output_asset_id, total_duration_sec, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, '', 0, 'draft', ?, ?)`
+  ).run(id, req.ownerId!, title, String(body.description || '').slice(0, 400), mode, customSec, ts, ts);
+
+  const created = db.prepare(`SELECT * FROM video_series WHERE id = ?`).get(id);
+  res.status(201).json({ series: created, items: [] });
+});
+
+app.delete('/api/series/:id', (req: AuthedRequest, res: Response) => {
+  const info = db
+    .prepare(`DELETE FROM video_series WHERE id = ? AND owner_id = ?`)
+    .run(req.params.id, req.ownerId!);
+  if (info.changes === 0) {
+    res.status(404).json({ error: 'Video series not found.' });
+    return;
+  }
+  // Clear auto_series_id if it pointed here
+  db.prepare(`UPDATE settings SET auto_series_id = '' WHERE owner_id = ? AND auto_series_id = ?`).run(
+    req.ownerId!,
+    req.params.id
+  );
+  res.json({ ok: true });
+});
+
+app.post('/api/series/:id/items', async (req: AuthedRequest, res: Response) => {
+  try {
+    const body = req.body as { assetId?: string; projectId?: string };
+    if (!body.assetId) {
+      res.status(400).json({ error: 'assetId is required.' });
+      return;
+    }
+    const result = await addAssetToSeries({
+      seriesId: req.params.id,
+      ownerId: req.ownerId!,
+      assetId: body.assetId,
+      projectId: body.projectId,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to add video to series.',
+    });
+  }
+});
+
+app.delete('/api/series/:id/items/:itemId', (req: AuthedRequest, res: Response) => {
+  const series = db
+    .prepare(`SELECT id FROM video_series WHERE id = ? AND owner_id = ?`)
+    .get(req.params.id, req.ownerId!);
+  if (!series) {
+    res.status(404).json({ error: 'Video series not found.' });
+    return;
+  }
+  db.prepare(`DELETE FROM series_items WHERE id = ? AND series_id = ?`).run(
+    req.params.itemId,
+    req.params.id
+  );
+  const items = getSeriesItems(req.params.id);
+  const totalDur = items.reduce((acc, it) => acc + Number(it.duration_sec || 0), 0);
+  db.prepare(`UPDATE video_series SET total_duration_sec = ?, updated_at = ? WHERE id = ?`).run(
+    totalDur,
+    nowIso(),
+    req.params.id
+  );
+  res.json({ ok: true, totalDurationSec: totalDur, items });
+});
+
+app.post('/api/series/:id/combine', async (req: AuthedRequest, res: Response) => {
+  try {
+    const body = req.body as {
+      durationMode?: SeriesDurationMode;
+      customDurationSec?: number;
+      aspectRatio?: AspectRatio;
+      quality?: VideoQuality;
+    };
+    const result = await combineSeriesVideo({
+      seriesId: req.params.id,
+      ownerId: req.ownerId!,
+      durationMode: body.durationMode,
+      customDurationSec: body.customDurationSec,
+      aspectRatio: body.aspectRatio,
+      quality: body.quality,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof InsufficientFootageError) {
+      res.status(400).json({
+        error: err.message,
+        insufficientFootage: true,
+        availableDurationSec: err.availableDurationSec,
+        requestedDurationSec: err.requestedDurationSec,
+      });
+      return;
+    }
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to combine series video.',
+    });
+  }
+});
+
+// 7. Projects CRUD + Permanent Reopen / Save / Duplicate / Export
 app.get('/api/projects', (req: AuthedRequest, res: Response) => {
   const rows = db
     .prepare(`SELECT * FROM projects WHERE owner_id = ? ORDER BY updated_at DESC`)
@@ -1726,8 +1868,8 @@ app.post('/api/projects', (req: AuthedRequest, res: Response) => {
     `INSERT INTO projects (
        id, owner_id, title, mode, style, aspect_ratio, resolution, target_duration_sec, language, tier_mode,
        prompt, story_json, script_json, scenes_json, characters_json, voice_profiles_json, timeline_json,
-       editing_settings_json, music_mood, narration_asset_id, music_asset_id, output_asset_id, status, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       editing_settings_json, music_mood, series_id, narration_asset_id, music_asset_id, output_asset_id, status, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     req.ownerId!,
@@ -1748,6 +1890,7 @@ app.post('/api/projects', (req: AuthedRequest, res: Response) => {
     JSON.stringify(body.timeline || {}),
     JSON.stringify(body.editingSettings || {}),
     String(body.musicMood || 'Cinematic'),
+    String(body.seriesId || ''),
     String(body.narrationAssetId || ''),
     String(body.musicAssetId || ''),
     String(body.outputAssetId || ''),
@@ -1820,6 +1963,7 @@ app.patch('/api/projects/:id', (req: AuthedRequest, res: Response) => {
        narration_asset_id = ?,
        music_asset_id = ?,
        output_asset_id = ?,
+       series_id = ?,
        status = ?,
        updated_at = ?
      WHERE id = ? AND owner_id = ?`
@@ -1857,6 +2001,9 @@ app.patch('/api/projects/:id', (req: AuthedRequest, res: Response) => {
     body.outputAssetId !== undefined
       ? String(body.outputAssetId)
       : String(existing.output_asset_id ?? ''),
+    body.seriesId !== undefined
+      ? String(body.seriesId)
+      : String(existing.series_id ?? ''),
     body.status !== undefined ? String(body.status) : String(existing.status ?? 'draft'),
     nowIso(),
     req.params.id,
@@ -1911,6 +2058,31 @@ app.post('/api/projects/:id/duplicate', (req: AuthedRequest, res: Response) => {
   );
   const copy = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(copyId);
   res.status(201).json({ project: copy });
+});
+
+app.get('/api/projects/:id/export', (req: AuthedRequest, res: Response) => {
+  const project = db
+    .prepare(`SELECT * FROM projects WHERE id = ? AND owner_id = ?`)
+    .get(req.params.id, req.ownerId!) as Record<string, unknown> | undefined;
+  if (!project) {
+    res.status(404).json({ error: 'Project not found.' });
+    return;
+  }
+  const safeName = String(project.title || 'cinema_project')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 50);
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}_bundle.json"`);
+  res.send(
+    JSON.stringify(
+      {
+        exportedAt: nowIso(),
+        project,
+      },
+      null,
+      2
+    )
+  );
 });
 
 app.delete('/api/projects/:id', (req: AuthedRequest, res: Response) => {
@@ -2021,6 +2193,7 @@ app.post('/api/auto-produce', aiLimiter, async (req: AuthedRequest, res: Respons
         prompt: s?.videoPrompt || s?.sceneDescription || topic,
         visualPrompt: s?.imagePrompt || s?.videoPrompt || topic,
         narrationText: s?.narration || '',
+        sceneMood: s?.sceneMood || body.musicMood || 'Cinematic',
         cameraMotion:
           s?.cameraMotion ||
           ['zoom_in', 'pan_right', 'zoom_out', 'pan_left', 'tilt_up'][i % 5],
@@ -2028,11 +2201,26 @@ app.post('/api/auto-produce', aiLimiter, async (req: AuthedRequest, res: Respons
       });
     }
 
+    const userSettings = db
+      .prepare(`SELECT auto_series_id FROM settings WHERE owner_id = ?`)
+      .get(req.ownerId!) as { auto_series_id?: string } | undefined;
+    const requestedSeriesId =
+      typeof (body as { seriesId?: string }).seriesId === 'string'
+        ? String((body as { seriesId?: string }).seriesId).trim()
+        : String(userSettings?.auto_series_id || '').trim();
+    const resolvedSeriesId =
+      requestedSeriesId &&
+      db
+        .prepare(`SELECT id FROM video_series WHERE id = ? AND owner_id = ?`)
+        .get(requestedSeriesId, req.ownerId!)
+        ? requestedSeriesId
+        : '';
+
     const projectId = `proj_${crypto.randomUUID()}`;
     const ts = nowIso();
     db.prepare(
-      `INSERT INTO projects (id, owner_id, title, mode, style, aspect_ratio, resolution, target_duration_sec, language, tier_mode, prompt, story_json, script_json, scenes_json, status, created_at, updated_at)
-       VALUES (?, ?, ?, 'auto_video', ?, ?, ?, ?, ?, 'free', ?, ?, ?, ?, 'processing', ?, ?)`
+      `INSERT INTO projects (id, owner_id, title, mode, style, aspect_ratio, resolution, target_duration_sec, language, tier_mode, prompt, story_json, script_json, scenes_json, series_id, status, created_at, updated_at)
+       VALUES (?, ?, ?, 'auto_video', ?, ?, ?, ?, ?, 'free', ?, ?, ?, ?, ?, 'processing', ?, ?)`
     ).run(
       projectId,
       req.ownerId!,
@@ -2046,6 +2234,7 @@ app.post('/api/auto-produce', aiLimiter, async (req: AuthedRequest, res: Respons
       JSON.stringify({ title: story.title, logline: story.logline, fullStory: story.fullStory }),
       JSON.stringify({ fullScript: story.fullScript }),
       JSON.stringify(story.scenes),
+      resolvedSeriesId,
       ts,
       ts
     );
@@ -2053,6 +2242,7 @@ app.post('/api/auto-produce', aiLimiter, async (req: AuthedRequest, res: Respons
     const jobId = createJobRecord({
       ownerId: req.ownerId!,
       projectId,
+      seriesId: resolvedSeriesId,
       jobType: 'auto_video',
       providerId,
       tierMode: 'free',
@@ -2062,6 +2252,7 @@ app.post('/api/auto-produce', aiLimiter, async (req: AuthedRequest, res: Respons
       language,
       voiceName: body.voiceName || 'Kore',
       musicMood: body.musicMood || style,
+      autoSceneMusic: true,
       includeNarration: body.includeNarration !== false,
       includeMusic: body.includeMusic !== false,
       includeSubtitles: body.includeSubtitles !== false,
@@ -2220,6 +2411,10 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
         subtitleText?: string;
         voiceName?: string;
         voiceProfileId?: string;
+        facialExpression?: string;
+        bodyMovement?: string;
+        sceneLocation?: string;
+        sceneMood?: string;
         imagePrompt?: string;
         videoPrompt?: string;
         cameraMotion?: string;
@@ -2229,6 +2424,7 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
       logline?: string;
       enableLipSync?: boolean;
       includeMusic?: boolean;
+      autoSceneMusic?: boolean;
       musicMood?: string;
       musicInstrument?: string;
       musicIntensity?: string;
@@ -2238,6 +2434,7 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
       musicVolume?: number;
       mergeMode?: 'quick' | 'cinematic';
       providerId?: string;
+      seriesId?: string;
     };
 
     const providerId = body.providerId || 'ffmpeg-motion-renderer';
@@ -2343,6 +2540,10 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
         subtitleText: (s.subtitleText || `${charName}: ${dialogueLine}`).trim(),
         voiceProfileId: s.voiceProfileId || assigned.voiceProfileId || '',
         voiceName: s.voiceName || assigned.voiceName || 'Kore',
+        facialExpression: s.facialExpression || '',
+        bodyMovement: s.bodyMovement || '',
+        sceneLocation: s.sceneLocation || '',
+        sceneMood: s.sceneMood || body.musicMood || 'Cinematic',
         startTimestampSec: startTs,
         endTimestampSec: endTs,
         cameraMotion:
@@ -2360,6 +2561,21 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
       if (ch?.reference_asset_id) charAssetIds.push(ch.reference_asset_id);
     }
 
+    const userSettings = db
+      .prepare(`SELECT auto_series_id FROM settings WHERE owner_id = ?`)
+      .get(req.ownerId!) as { auto_series_id?: string } | undefined;
+    const requestedSeriesId =
+      typeof body.seriesId === 'string'
+        ? body.seriesId.trim()
+        : String(userSettings?.auto_series_id || '').trim();
+    const resolvedSeriesId =
+      requestedSeriesId &&
+      db
+        .prepare(`SELECT id FROM video_series WHERE id = ? AND owner_id = ?`)
+        .get(requestedSeriesId, req.ownerId!)
+        ? requestedSeriesId
+        : '';
+
     const ts = nowIso();
     let projectId = body.projectId || '';
     const projectTitle = (planTitle || body.topic || 'AI Dialogue Cinema').slice(0, 120);
@@ -2376,12 +2592,14 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
       musicVolume: body.musicVolume ?? 0.34,
       musicInstrument: body.musicInstrument || 'Orchestral',
       musicIntensity: body.musicIntensity || 'Balanced',
+      autoSceneMusic: body.autoSceneMusic !== false,
       enableLipSync: Boolean(body.enableLipSync),
       includeMusic: body.includeMusic !== false,
       includeSubtitles: body.includeSubtitles !== false,
       mergeMode,
       providerId,
       clipDurationSec: clipPlan.clipDurationSec,
+      seriesId: resolvedSeriesId,
     });
 
     if (projectId) {
@@ -2396,9 +2614,9 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
       db.prepare(
         `INSERT INTO projects (
            id, owner_id, title, mode, style, aspect_ratio, resolution, target_duration_sec, language, tier_mode,
-           prompt, story_json, script_json, scenes_json, characters_json, editing_settings_json, music_mood,
+           prompt, story_json, script_json, scenes_json, characters_json, editing_settings_json, music_mood, series_id,
            music_asset_id, status, created_at, updated_at
-         ) VALUES (?, ?, ?, 'dialogue_video', ?, ?, ?, ?, ?, 'free', ?, ?, ?, ?, ?, ?, ?, ?, 'processing', ?, ?)`
+         ) VALUES (?, ?, ?, 'dialogue_video', ?, ?, ?, ?, ?, 'free', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'processing', ?, ?)`
       ).run(
         projectId,
         req.ownerId!,
@@ -2415,6 +2633,7 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
         charsPayload,
         editSettingsPayload,
         body.musicMood || 'Cinematic',
+        resolvedSeriesId,
         body.existingMusicAssetId || '',
         ts,
         ts
@@ -2424,7 +2643,7 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
         `UPDATE projects
          SET title = ?, style = ?, aspect_ratio = ?, resolution = ?, target_duration_sec = ?, language = ?,
              story_json = ?, script_json = ?, scenes_json = ?, characters_json = ?, editing_settings_json = ?,
-             music_mood = ?, music_asset_id = ?, status = 'processing', updated_at = ?
+             music_mood = ?, series_id = ?, music_asset_id = ?, status = 'processing', updated_at = ?
          WHERE id = ? AND owner_id = ?`
       ).run(
         projectTitle,
@@ -2439,6 +2658,7 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
         charsPayload,
         editSettingsPayload,
         body.musicMood || 'Cinematic',
+        resolvedSeriesId,
         body.existingMusicAssetId || '',
         ts,
         projectId,
@@ -2449,6 +2669,7 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
     const jobId = createJobRecord({
       ownerId: req.ownerId!,
       projectId,
+      seriesId: resolvedSeriesId,
       jobType: 'dialogue_video',
       providerId,
       tierMode: 'free',
@@ -2462,6 +2683,7 @@ app.post('/api/dialogue/render', aiLimiter, async (req: AuthedRequest, res: Resp
       musicMood: body.musicMood || 'Cinematic',
       musicInstrument: body.musicInstrument || 'Orchestral',
       musicIntensity: body.musicIntensity || 'Balanced',
+      autoSceneMusic: body.autoSceneMusic !== false,
       includeNarration: true,
       includeMusic: body.includeMusic !== false,
       includeSubtitles: body.includeSubtitles !== false,
@@ -2556,6 +2778,7 @@ app.post('/api/music-video/generate', aiLimiter, async (req: AuthedRequest, res:
       transitionEffect?: 'fade' | 'dissolve' | 'wipeleft';
       characterIds?: string[];
       title?: string;
+      seriesId?: string;
     };
 
     const durationMinutes = Math.max(1, Math.min(30, Math.round(Number(body.durationMinutes) || 1)));
@@ -2662,12 +2885,27 @@ app.post('/api/music-video/generate', aiLimiter, async (req: AuthedRequest, res:
       });
     }
 
+    const mvSettings = db
+      .prepare(`SELECT auto_series_id FROM settings WHERE owner_id = ?`)
+      .get(req.ownerId!) as { auto_series_id?: string } | undefined;
+    const mvRequestedSeriesId =
+      typeof body.seriesId === 'string'
+        ? body.seriesId.trim()
+        : String(mvSettings?.auto_series_id || '').trim();
+    const mvSeriesId =
+      mvRequestedSeriesId &&
+      db
+        .prepare(`SELECT id FROM video_series WHERE id = ? AND owner_id = ?`)
+        .get(mvRequestedSeriesId, req.ownerId!)
+        ? mvRequestedSeriesId
+        : '';
+
     const projectId = `proj_${crypto.randomUUID()}`;
     const ts = nowIso();
     const projectTitle = (body.title || mvPlan.title || 'Music Video Production').slice(0, 120);
     db.prepare(
-      `INSERT INTO projects (id, owner_id, title, mode, style, aspect_ratio, resolution, target_duration_sec, language, tier_mode, prompt, scenes_json, music_asset_id, status, created_at, updated_at)
-       VALUES (?, ?, ?, 'music_video', ?, ?, ?, ?, 'en', 'free', ?, ?, ?, 'processing', ?, ?)`
+      `INSERT INTO projects (id, owner_id, title, mode, style, aspect_ratio, resolution, target_duration_sec, language, tier_mode, prompt, scenes_json, series_id, music_asset_id, status, created_at, updated_at)
+       VALUES (?, ?, ?, 'music_video', ?, ?, ?, ?, 'en', 'free', ?, ?, ?, ?, 'processing', ?, ?)`
     ).run(
       projectId,
       req.ownerId!,
@@ -2678,6 +2916,7 @@ app.post('/api/music-video/generate', aiLimiter, async (req: AuthedRequest, res:
       targetDurationSec,
       body.musicDescription || '',
       JSON.stringify(mvPlan.scenes),
+      mvSeriesId,
       musicAssetId,
       ts,
       ts
@@ -2686,6 +2925,7 @@ app.post('/api/music-video/generate', aiLimiter, async (req: AuthedRequest, res:
     const jobId = createJobRecord({
       ownerId: req.ownerId!,
       projectId,
+      seriesId: mvSeriesId,
       jobType: 'music_video',
       providerId: 'ffmpeg-motion-renderer',
       tierMode: 'free',
@@ -2759,6 +2999,7 @@ app.post('/api/jobs', aiLimiter, (req: AuthedRequest, res: Response) => {
     referenceVideoAssetId?: string;
     existingMusicAssetId?: string;
     existingAudioAssetId?: string;
+    seriesId?: string;
     scenes: JobSceneInput[];
   };
 
@@ -2781,13 +3022,28 @@ app.post('/api/jobs', aiLimiter, (req: AuthedRequest, res: Response) => {
     return;
   }
 
+  const jobSettings = db
+    .prepare(`SELECT auto_series_id FROM settings WHERE owner_id = ?`)
+    .get(req.ownerId!) as { auto_series_id?: string } | undefined;
+  const requestedJobSeriesId =
+    typeof body.seriesId === 'string'
+      ? body.seriesId.trim()
+      : String(jobSettings?.auto_series_id || '').trim();
+  const resolvedJobSeriesId =
+    requestedJobSeriesId &&
+    db
+      .prepare(`SELECT id FROM video_series WHERE id = ? AND owner_id = ?`)
+      .get(requestedJobSeriesId, req.ownerId!)
+      ? requestedJobSeriesId
+      : '';
+
   let projectId = body.projectId || '';
   const ts = nowIso();
   if (!projectId) {
     projectId = `proj_${crypto.randomUUID()}`;
     db.prepare(
-      `INSERT INTO projects (id, owner_id, title, mode, style, aspect_ratio, resolution, target_duration_sec, language, tier_mode, prompt, scenes_json, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'processing', ?, ?)`
+      `INSERT INTO projects (id, owner_id, title, mode, style, aspect_ratio, resolution, target_duration_sec, language, tier_mode, prompt, scenes_json, series_id, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'processing', ?, ?)`
     ).run(
       projectId,
       req.ownerId!,
@@ -2802,6 +3058,7 @@ app.post('/api/jobs', aiLimiter, (req: AuthedRequest, res: Response) => {
       'free',
       body.scenes[0]?.prompt || '',
       JSON.stringify(body.scenes),
+      resolvedJobSeriesId,
       ts,
       ts
     );
@@ -2810,6 +3067,7 @@ app.post('/api/jobs', aiLimiter, (req: AuthedRequest, res: Response) => {
   const jobId = createJobRecord({
     ownerId: req.ownerId!,
     projectId,
+    seriesId: resolvedJobSeriesId,
     jobType: body.mode,
     providerId: body.providerId,
     tierMode: 'free',
@@ -2989,6 +3247,100 @@ app.post('/api/editor/regenerate-clip', aiLimiter, async (req: AuthedRequest, re
     res.status(503).json({
       error: err instanceof Error ? err.message : 'Scene regeneration failed.',
     });
+  }
+});
+
+// 8b. Inline Editor Dialogue / Voice-Over Synthesis
+app.post('/api/editor/synthesize-scene-dialogue', aiLimiter, async (req: AuthedRequest, res: Response) => {
+  try {
+    const body = req.body as {
+      text?: string;
+      voiceName?: string;
+      voiceProfileId?: string;
+      language?: string;
+      title?: string;
+      speed?: number;
+      pitchSemitones?: number;
+    };
+    const text = (body.text || '').trim();
+    if (!text) {
+      res.status(400).json({ error: 'Enter dialogue or voice-over text to synthesize.' });
+      return;
+    }
+
+    let resolvedVoice = body.voiceName || 'Kore';
+    let speed = Math.max(0.6, Math.min(1.6, Number(body.speed ?? 1.0)));
+    let pitchSemitones = Math.max(-6, Math.min(6, Math.round(Number(body.pitchSemitones ?? 0))));
+    let styleInstruction: string | undefined;
+
+    if (body.voiceProfileId) {
+      const profile = db
+        .prepare(`SELECT * FROM voice_profiles WHERE id = ? AND owner_id = ?`)
+        .get(body.voiceProfileId, req.ownerId!) as
+        | {
+            base_tts_voice?: string;
+            speed?: number;
+            pitch_semitones?: number;
+            style_instruction?: string;
+          }
+        | undefined;
+      if (profile) {
+        resolvedVoice = profile.base_tts_voice || resolvedVoice;
+        if (body.speed === undefined && profile.speed) speed = profile.speed;
+        if (body.pitchSemitones === undefined && profile.pitch_semitones !== undefined) {
+          pitchSemitones = profile.pitch_semitones;
+        }
+        styleInstruction = profile.style_instruction;
+      }
+    }
+
+    const speech = await generateSpeechWithGemini({
+      text,
+      voiceName: resolvedVoice,
+      styleInstruction,
+      language: body.language || 'English',
+    });
+
+    const rawPath = path.join(TEMP_DIR, `ed_voice_raw_${crypto.randomUUID()}.wav`);
+    fs.writeFileSync(rawPath, speech.wavBuffer);
+    const finalFilename = `editor_dialogue_${crypto.randomUUID()}.wav`;
+    const finalPath = path.join(GENERATED_DIR, finalFilename);
+
+    let probed;
+    if (speed !== 1.0 || pitchSemitones !== 0) {
+      probed = await processAudioAdjustments({
+        inputPath: rawPath,
+        outputPath: finalPath,
+        speed,
+        pitchSemitones,
+      });
+      if (fs.existsSync(rawPath)) fs.unlinkSync(rawPath);
+    } else {
+      fs.renameSync(rawPath, finalPath);
+      probed = await probeMedia(finalPath);
+    }
+
+    const assetId = `asset_${crypto.randomUUID()}`;
+    db.prepare(
+      `INSERT INTO assets (id, owner_id, project_id, kind, title, filename, mime_type, file_path, size_bytes, duration_sec, width, height, metadata_json, created_at)
+       VALUES (?, ?, '', 'audio', ?, ?, 'audio/wav', ?, ?, ?, 0, 0, ?, ?)`
+    ).run(
+      assetId,
+      req.ownerId!,
+      (body.title || `Dialogue (${resolvedVoice})`).slice(0, 80),
+      finalFilename,
+      finalPath,
+      probed.sizeBytes,
+      probed.durationSec,
+      JSON.stringify({ voiceName: resolvedVoice, language: body.language || 'English', editorSynthesized: true }),
+      nowIso()
+    );
+
+    const asset = db.prepare(`SELECT * FROM assets WHERE id = ?`).get(assetId);
+    res.status(201).json({ asset });
+  } catch (err) {
+    const classified = classifyGeminiError(err);
+    res.status(classified.status).json(classified);
   }
 });
 

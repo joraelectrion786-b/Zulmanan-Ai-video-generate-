@@ -2,6 +2,7 @@ import {
   BookOpen,
   Clapperboard,
   Cpu,
+  Download,
   FileText,
   Film,
   FolderKanban,
@@ -41,6 +42,7 @@ const NAV_ITEMS: Array<{ id: SectionId; icon: typeof Home }> = [
   { id: 'editor', icon: Scissors },
   { id: 'projects', icon: FolderKanban },
   { id: 'library', icon: Library },
+  { id: 'export-center', icon: Download },
   { id: 'models', icon: Cpu },
   { id: 'settings', icon: Settings },
 ];

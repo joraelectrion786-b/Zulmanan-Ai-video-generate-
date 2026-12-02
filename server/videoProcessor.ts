@@ -553,6 +553,123 @@ export async function generateProceduralSoundbed(params: {
   return probeMedia(params.outputPath);
 }
 
+export async function generateSceneMatchedSoundtrack(params: {
+  segments: Array<{ mood: string; durationSec: number }>;
+  defaultMood?: string;
+  instrument?: string;
+  intensity?: string;
+  outputPath: string;
+}): Promise<MediaProbeResult> {
+  const cleanSegs = params.segments
+    .filter((s) => s.durationSec > 0)
+    .map((s) => ({
+      mood: (s.mood || params.defaultMood || 'Cinematic').trim(),
+      durationSec: Math.max(2, s.durationSec),
+    }));
+
+  if (cleanSegs.length === 0) {
+    return generateProceduralSoundbed({
+      mood: params.defaultMood || 'Cinematic',
+      category: params.defaultMood || 'Cinematic',
+      instrument: params.instrument || 'Orchestral',
+      intensity: params.intensity || 'Balanced',
+      durationSec: 12,
+      outputPath: params.outputPath,
+    });
+  }
+
+  // Group contiguous same-mood scenes into musical chapters so transitions sound natural
+  const chapters: Array<{ mood: string; durationSec: number }> = [];
+  for (const seg of cleanSegs) {
+    const prev = chapters[chapters.length - 1];
+    if (prev && prev.mood.toLowerCase() === seg.mood.toLowerCase()) {
+      prev.durationSec += seg.durationSec;
+    } else {
+      chapters.push({ ...seg });
+    }
+  }
+
+  // Add slight tail padding so acrossfade overlaps never shorten total music before video end
+  if (chapters.length === 1) {
+    return generateProceduralSoundbed({
+      mood: chapters[0].mood,
+      category: chapters[0].mood,
+      instrument: params.instrument || 'Orchestral',
+      intensity: params.intensity || 'Balanced',
+      durationSec: Math.round(chapters[0].durationSec) + 2,
+      outputPath: params.outputPath,
+    });
+  }
+
+  const workDir = path.join(TEMP_DIR, `score_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+  fs.mkdirSync(workDir, { recursive: true });
+  try {
+    const chapterFiles: string[] = [];
+    for (let i = 0; i < chapters.length; i++) {
+      const ch = chapters[i];
+      const chPath = path.join(workDir, `ch_${String(i + 1).padStart(3, '0')}.mp3`);
+      // Add 1.5s pad for smooth 1.2s acrossfade overlap
+      const dur = Math.max(5, Math.round(ch.durationSec + 1.5));
+      await generateProceduralSoundbed({
+        mood: ch.mood,
+        category: ch.mood,
+        instrument: params.instrument || 'Orchestral',
+        intensity: params.intensity || 'Balanced',
+        durationSec: dur,
+        outputPath: chPath,
+      });
+      chapterFiles.push(chPath);
+    }
+
+    // Hierarchical acrossfade batches (up to 12 chapters per pass)
+    async function crossfadeAudioBatch(inputs: string[], outPath: string): Promise<void> {
+      if (inputs.length === 1) {
+        fs.copyFileSync(inputs[0], outPath);
+        return;
+      }
+      const args: string[] = ['-y'];
+      for (const f of inputs) args.push('-i', f);
+      const filters: string[] = [];
+      let prev = '0:a';
+      for (let i = 1; i < inputs.length; i++) {
+        const outLabel = i === inputs.length - 1 ? 'aout' : `ax${i}`;
+        filters.push(`[${prev}][${i}:a]acrossfade=d=1.20:c1=tri:c2=tri[${outLabel}]`);
+        prev = outLabel;
+      }
+      args.push(
+        '-filter_complex',
+        filters.join(';'),
+        '-map',
+        `[${prev}]`,
+        '-c:a',
+        'libmp3lame',
+        '-b:a',
+        '192k',
+        outPath
+      );
+      await execFileAsync('ffmpeg', args, { timeout: 240000 });
+    }
+
+    let current = chapterFiles;
+    let pass = 0;
+    while (current.length > 10) {
+      const next: string[] = [];
+      for (let s = 0; s < current.length; s += 10) {
+        const chunk = current.slice(s, s + 10);
+        const chunkOut = path.join(workDir, `pass_${pass}_${next.length}.mp3`);
+        await crossfadeAudioBatch(chunk, chunkOut);
+        next.push(chunkOut);
+      }
+      current = next;
+      pass++;
+    }
+    await crossfadeAudioBatch(current, params.outputPath);
+    return probeMedia(params.outputPath);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
 export interface TimelineClipInput {
   id: string;
   filePath: string;

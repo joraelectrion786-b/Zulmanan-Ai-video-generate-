@@ -1,18 +1,27 @@
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
   Clapperboard,
+  Download,
   Film,
+  FolderKanban,
+  HardDrive,
   Image as ImageIcon,
   Layers,
+  Library,
   MessageSquare,
   Mic,
+  Music,
   Scissors,
+  Settings,
   Sparkles,
   UserCheck,
   Video,
 } from 'lucide-react';
+import { apiFetch } from '../lib/api';
 import type {
+  HealthReport,
   SectionId,
   StudioAsset,
   StudioJob,
@@ -37,25 +46,25 @@ const GENERATION_MODES: Array<{
 }> = [
   {
     mode: 'dialogue_video',
-    title: 'Dialogue Cinema Studio (1–15m)',
-    desc: 'Auto story, characters, multi-voice dialogue, timed subtitles, ducked music & MP4 export.',
+    title: 'AI Dialogue Video (1–30m)',
+    desc: 'Auto story, characters, expressive dialogue, timed subtitles, scene-matched music & MP4.',
     icon: MessageSquare,
   },
   {
     mode: 'auto_video',
-    title: '1-Click Auto Video (1–15m)',
-    desc: 'Enter one topic & duration (6–90 clips × 10s). Auto-writes story, visuals, voice, music & MP4.',
+    title: 'Long & Auto Video Generator',
+    desc: 'Choose 1–30 min or custom length (6–180+ × 10s clips). Auto-writes scenes, voice, music & MP4.',
     icon: Sparkles,
   },
   {
     mode: 'music_video',
-    title: 'Music Video Studio',
+    title: 'Music Video Generator',
     desc: 'Upload MP3/WAV or generate free music · Real BPM/beat sync · Exports MP4 with verified audio.',
     icon: Clapperboard,
   },
   {
     mode: 'text_to_video',
-    title: '10s Clip Studio',
+    title: 'Create New Video (10s Clips)',
     desc: 'Generate individual 10s free clips, preview, regenerate, and Quick or Cinematic merge to MP4.',
     icon: Film,
   },
@@ -91,6 +100,54 @@ const GENERATION_MODES: Array<{
   },
 ];
 
+const STUDIO_MODULES: Array<{
+  section: SectionId;
+  title: string;
+  desc: string;
+  icon: typeof FolderKanban;
+}> = [
+  {
+    section: 'projects',
+    title: 'My Projects',
+    desc: 'Create, reopen, rename, duplicate, export bundles, or safely delete saved productions.',
+    icon: FolderKanban,
+  },
+  {
+    section: 'library',
+    title: 'My Video Collection',
+    desc: 'Mode A independent videos & Mode B Automatic Long Video Series combiner with target duration.',
+    icon: Library,
+  },
+  {
+    section: 'editor',
+    title: 'Professional Video Editor',
+    desc: 'Multi-track timeline, inline dialogue synthesis, scene-matched music & frame trimming.',
+    icon: Scissors,
+  },
+  {
+    section: 'music',
+    title: 'Audio & Music Studio',
+    desc: 'AI voice synthesis, custom voice profiles, and multi-instrument procedural soundbeds.',
+    icon: Music,
+  },
+  {
+    section: 'export-center',
+    title: 'Export Center',
+    desc: 'Render final verified MP4 masters in 480p–4K across 16:9, 9:16, and 1:1 formats.',
+    icon: Download,
+  },
+  {
+    section: 'settings',
+    title: 'Settings & Series Defaults',
+    desc: 'Configure default resolution, aspect ratio, Urdu/English UI, and Mode B Auto Series target.',
+    icon: Settings,
+  },
+];
+
+function formatMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function HomeView({
   projects,
   jobs,
@@ -99,10 +156,28 @@ export function HomeView({
   onLaunchMode,
   onOpenProjectInEditor,
 }: HomeViewProps) {
+  const [health, setHealth] = useState<HealthReport | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<HealthReport>('/api/health')
+      .then((data) => {
+        if (active) setHealth(data);
+      })
+      .catch(() => {
+        // Non-blocking health telemetry fallback
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const activeJobs = jobs.filter(
     (j) => j.status === 'processing' || j.status === 'queued'
   );
   const exportsCount = assets.filter((a) => a.kind === 'export').length;
+  const freeImgAvailable =
+    health?.imageProvider.providers?.filter((p) => p.available).length ?? 0;
 
   return (
     <div className="space-y-8">
@@ -113,15 +188,15 @@ export function HomeView({
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
               <span>100% Free Studio</span>
               <span aria-hidden="true">·</span>
-              <span>Multi-Character Dialogue &amp; Voice Sync</span>
+              <span>Expressive Character Dialogue &amp; Scene Music</span>
               <span aria-hidden="true">·</span>
-              <span>1–15 Min Auto Films (6–90 × 10s Clips)</span>
+              <span>1–30 Min &amp; Custom Films (6–180+ × 10s Clips)</span>
             </div>
             <h2 className="font-display text-2xl sm:text-4xl font-semibold tracking-tight text-white leading-tight">
-              Cinematic dialogue films, personal voices, beat-synced music, and full MP4 editing.
+              Cinematic dialogue films, automatic long video series, scene-matched scores, and full MP4 mastering.
             </h2>
             <p className="text-sm sm:text-base text-slate-400 max-w-2xl leading-relaxed">
-              Enter a story topic to generate characters, multi-voice conversations, timed subtitles, sidechain-ducked background scores, and permanent editable projects saved across sessions.
+              Enter one story topic to auto-create characters, natural synchronized conversations, mood-matched background music, timed subtitles, and permanent projects ready for Mode A standalone viewing or Mode B series assembly.
             </p>
           </div>
 
@@ -132,32 +207,32 @@ export function HomeView({
               className="inline-flex items-center gap-2 min-h-[48px] px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition-colors whitespace-nowrap"
             >
               <MessageSquare className="w-4 h-4" />
-              <span>Dialogue Video Studio</span>
+              <span>AI Dialogue Video</span>
               <ArrowRight className="w-4 h-4" />
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('my-voice')}
+              onClick={() => onLaunchMode('auto_video')}
               className="inline-flex items-center gap-2 min-h-[48px] px-4 py-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-slate-100 text-sm font-medium transition-colors whitespace-nowrap"
             >
-              <UserCheck className="w-4 h-4 text-indigo-400" />
-              <span>MY VOICE</span>
+              <Sparkles className="w-4 h-4 text-indigo-400" />
+              <span>Long Video Generator</span>
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('music-video')}
+              onClick={() => onNavigate('library')}
               className="inline-flex items-center gap-2 min-h-[48px] px-4 py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-slate-200 text-sm font-medium transition-colors whitespace-nowrap"
             >
-              <Clapperboard className="w-4 h-4" />
-              <span>Music Video</span>
+              <Library className="w-4 h-4" />
+              <span>My Video Collection</span>
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('editor')}
+              onClick={() => onNavigate('export-center')}
               className="inline-flex items-center gap-2 min-h-[48px] px-4 py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-slate-200 text-sm font-medium transition-colors whitespace-nowrap"
             >
-              <Scissors className="w-4 h-4" />
-              <span>Editor</span>
+              <Download className="w-4 h-4" />
+              <span>Export Center</span>
             </button>
           </div>
         </div>
@@ -178,11 +253,64 @@ export function HomeView({
         </div>
       </section>
 
+      {/* Live Provider Quotas & Real Storage Capacity */}
+      <section className="p-4 sm:p-5 rounded-xl bg-[#11131B] border border-white/[0.08]">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+            <HardDrive className="w-4 h-4 text-indigo-400" />
+            <span>Provider Quotas &amp; Live Storage Status</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('models')}
+            className="text-xs text-indigo-400 hover:text-indigo-300 font-medium"
+          >
+            Inspect All AI Providers
+          </button>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
+          <div className="p-3 rounded-lg bg-black/25 border border-white/[0.05]">
+            <div className="text-slate-400">Gemini Script &amp; Voice</div>
+            <div className={`mt-1 font-mono-tabular font-semibold ${health?.gemini.connected ? 'text-emerald-400' : 'text-amber-300'}`}>
+              {health ? (health.gemini.connected ? `Ready · ${health.gemini.latencyMs}ms` : 'Offline') : 'Checking...'}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-black/25 border border-white/[0.05]">
+            <div className="text-slate-400">Free Video Quota</div>
+            <div className={`mt-1 font-mono-tabular font-semibold ${health?.freeVideoProvider.available ? 'text-emerald-400' : 'text-slate-200'}`}>
+              {health
+                ? health.freeVideoProvider.available
+                  ? `ZeroGPU Open (${health.freeVideoProvider.maxClipSeconds}s)`
+                  : 'Local Motion Active'
+                : 'Checking...'}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-black/25 border border-white/[0.05]">
+            <div className="text-slate-400">Free Image Providers</div>
+            <div className="mt-1 font-mono-tabular font-semibold text-slate-200">
+              {health ? `${freeImgAvailable} Free Active` : 'Checking...'}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-black/25 border border-white/[0.05]">
+            <div className="text-slate-400">FFmpeg Mastering</div>
+            <div className={`mt-1 font-mono-tabular font-semibold ${health?.videoProcessing.available ? 'text-emerald-400' : 'text-rose-400'}`}>
+              {health ? (health.videoProcessing.available ? 'Verified Online' : 'Unavailable') : 'Checking...'}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-black/25 border border-white/[0.05]">
+            <div className="text-slate-400">Actual Disk Usage</div>
+            <div className="mt-1 font-mono-tabular font-semibold text-slate-200">
+              {health ? `${formatMb(health.storage.usedBytes)} · ${health.storage.projectCount} proj` : 'Checking...'}
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Studio Production Workflows */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="font-display text-lg font-semibold text-white">
-            Studio Production Workflows
+            Video Generation Workflows
           </h3>
           <button
             type="button"
@@ -193,7 +321,7 @@ export function HomeView({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
           {GENERATION_MODES.map((item) => {
             const Icon = item.icon;
             return (
@@ -229,11 +357,52 @@ export function HomeView({
         </div>
       </section>
 
-      {/* Studio Visual Style Showcase */}
+      {/* Studio Management, Editing & Export Modules */}
       <section className="space-y-4">
         <h3 className="font-display text-lg font-semibold text-white">
-          Featured Realistic &amp; Stylized Directions
+          Post-Production, Collections &amp; Export
         </h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+          {STUDIO_MODULES.map((mod) => {
+            const Icon = mod.icon;
+            return (
+              <button
+                key={mod.section}
+                type="button"
+                onClick={() => onNavigate(mod.section)}
+                className="text-start p-5 rounded-xl bg-[#11131B] hover:bg-[#161924] border border-white/[0.08] hover:border-indigo-500/40 transition-colors flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2.5 text-white font-display text-sm font-semibold">
+                    <Icon className="w-4 h-4 text-indigo-400" />
+                    <span>{mod.title}</span>
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">{mod.desc}</p>
+                </div>
+                <span className="text-xs font-medium text-indigo-400 inline-flex items-center gap-1">
+                  Open {mod.title} <ArrowRight className="w-3.5 h-3.5" />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Studio Visual Style Showcase */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="font-display text-lg font-semibold text-white">
+            Featured Realistic &amp; Stylized Directions
+          </h3>
+          <button
+            type="button"
+            onClick={() => onNavigate('my-voice')}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-400 hover:text-indigo-300"
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>Open MY VOICE Studio</span>
+          </button>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {[
             {
@@ -287,7 +456,7 @@ export function HomeView({
           </div>
           {jobs.length === 0 ? (
             <p className="text-xs text-slate-500 py-6 text-center">
-              No video generation jobs started yet. Launch 1-Click Auto Video or Music Video above.
+              No video generation jobs started yet. Launch AI Dialogue Video or Long Video Generator above.
             </p>
           ) : (
             <div className="divide-y divide-white/[0.06]">
@@ -298,7 +467,7 @@ export function HomeView({
                 >
                   <div className="min-w-0">
                     <div className="text-slate-200 font-medium truncate">
-                      {job.job_type.replaceAll('_', ' ')} · {job.provider_id}
+                      {job.project_title || job.job_type.replaceAll('_', ' ')} · {job.provider_id}
                     </div>
                     <div className="text-slate-500 truncate mt-0.5">{job.current_step}</div>
                   </div>
